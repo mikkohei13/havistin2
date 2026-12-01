@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import requests
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from helpers import common_helpers
 
@@ -25,7 +25,6 @@ HEIGHT = 2340
 PETROL_BLUE = (0, 95, 106)
 
 NAME_COLOR = (255, 255, 255)
-NAME_STROKE = (0, 0, 0)
 
 FONT_DIR = (
     Path(sysconfig.get_path("purelib"))
@@ -34,8 +33,9 @@ FONT_DIR = (
     / "fonts"
     / "ttf"
 )
-FONT_PATH = FONT_DIR / "DejaVuSans-Bold.ttf"
-DETAIL_FONT_PATH = FONT_DIR / "DejaVuSans.ttf"
+FONT_PATH = FONT_DIR / "DejaVuSans.ttf"
+BLUR_RADIUS = 60
+SHADOW_ALPHA = 140
 
 
 def fetch_finbif_data():
@@ -199,49 +199,59 @@ def line_height(font, text):
     return bbox[3] - bbox[1]
 
 
-def draw_line(draw, text, y, font, stroke):
-    draw.text(
-        (WIDTH / 2, y),
-        text,
-        fill=NAME_COLOR,
-        font=font,
-        anchor="mm",
-        stroke_width=stroke,
-        stroke_fill=NAME_STROKE,
-    )
-
-
-def draw_infographics(draw, data):
-    """Draw names and observation facts around 25% from the bottom."""
+def caption_lines(data):
+    """Place the caption so the scientific name stays 25% from the bottom."""
     scientific = data.get("scientific_name") or ""
     finnish = data.get("finnish_name") or ""
     count_line = data.get("count_line") or ""
     place_line = data.get("place_line") or ""
-    if not any((scientific, finnish, count_line, place_line)):
-        return
-
+    lines = []
     center_y = HEIGHT * 0.75
     gap = 28
     half = 0
     if scientific:
         font = fitted_font(scientific, 92, FONT_PATH, min_size=40)
         half = line_height(font, scientific) / 2
-        draw_line(draw, scientific, center_y, font, 3)
-
+        lines.append((scientific, center_y, font))
     if finnish:
         font = fitted_font(finnish, 68, FONT_PATH, min_size=36)
         height = line_height(font, finnish)
-        draw_line(draw, finnish, center_y - half - gap - height / 2, font, 3)
-
+        lines.append((finnish, center_y - half - gap - height / 2, font))
     below = center_y + half
     for text, max_size in ((count_line, 46), (place_line, 40)):
         if not text:
             continue
-        font = fitted_font(text, max_size, DETAIL_FONT_PATH)
+        font = fitted_font(text, max_size, FONT_PATH)
         height = line_height(font, text)
         y = below + gap + height / 2
-        draw_line(draw, text, y, font, 2)
+        lines.append((text, y, font))
         below = y + height / 2
+    return lines
+
+
+def draw_infographics(image, data):
+    """Draw the caption."""
+    lines = caption_lines(data)
+    if not lines:
+        return image
+
+    shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow)
+    for text, y, font in lines:
+        shadow_draw.text((WIDTH / 2, y), text, font=font, fill=(0, 0, 0, 255), anchor="mm")
+    alpha = shadow.getchannel("A")
+    alpha = alpha.filter(ImageFilter.MaxFilter(21))
+    alpha = alpha.filter(ImageFilter.GaussianBlur(BLUR_RADIUS))
+    peak = alpha.getextrema()[1] or 1
+    alpha = alpha.point(lambda value: min(255, int(value * SHADOW_ALPHA / peak)))
+    black = Image.new("L", alpha.size, 0)
+    shadow = Image.merge("RGBA", (black, black, black, alpha))
+
+    image = Image.alpha_composite(image.convert("RGBA"), shadow)
+    draw = ImageDraw.Draw(image)
+    for text, y, font in lines:
+        draw.text((WIDTH / 2, y), text, font=font, fill=NAME_COLOR, anchor="mm")
+    return image.convert("RGB")
 
 
 def render(data):
@@ -250,9 +260,7 @@ def render(data):
         image = Image.new("RGB", (WIDTH, HEIGHT), PETROL_BLUE)
     else:
         image = fit_cover(photo, WIDTH, HEIGHT)
-    draw = ImageDraw.Draw(image)
-    draw_infographics(draw, data)
-    return image
+    return draw_infographics(image, data)
 
 
 def png_bytes():

@@ -62,6 +62,6 @@ def bus():
     return render_template("info_bus.html", html=html)
 
 @info_bp.route('/lockscreen')
-@robust_cached(timeout=600)
+@robust_cached(timeout=1)
 def lockscreen():
     return Response(info.lockscreen.png_bytes(), mimetype="image/png")
