@@ -1,8 +1,9 @@
 """Phone lockscreen image.
 
-1080×2340 PNG. A recent photo of a rare Finnish taxon fills the frame,
-with the taxon name centered 25% from the bottom. Petrol blue is used
-when no observation is available.
+1080×2340 PNG. A recent photo of a rare Finnish taxon fills the frame.
+The scientific name is centered 25% from the bottom, with the Finnish
+name above it and the Finland count, municipality, and dataset below.
+Petrol blue is used when no observation is available.
 """
 
 import math
@@ -26,14 +27,15 @@ PETROL_BLUE = (0, 95, 106)
 NAME_COLOR = (255, 255, 255)
 NAME_STROKE = (0, 0, 0)
 
-FONT_PATH = (
+FONT_DIR = (
     Path(sysconfig.get_path("purelib"))
     / "matplotlib"
     / "mpl-data"
     / "fonts"
     / "ttf"
-    / "DejaVuSans-Bold.ttf"
 )
+FONT_PATH = FONT_DIR / "DejaVuSans-Bold.ttf"
+DETAIL_FONT_PATH = FONT_DIR / "DejaVuSans.ttf"
 
 
 def fetch_finbif_data():
@@ -45,11 +47,26 @@ def fetch_finbif_data():
     if not observations:
         return {}
 
-    unit = (random.choice(observations).get("unit") or {})
+    observation = random.choice(observations)
+    unit = observation.get("unit") or {}
+    taxon = (unit.get("linkings") or {}).get("taxon") or {}
+    gathering = observation.get("gathering") or {}
+    municipality = (gathering.get("interpretations") or {}).get("municipalityDisplayname")
+    dataset = dataset_name(observation.get("document") or {})
+
     data = {}
-    name = taxon_name(unit)
-    if name:
-        data["taxon_name"] = name
+    scientific = text_value(taxon.get("scientificName"))
+    finnish = finnish_name(taxon)
+    if scientific:
+        data["scientific_name"] = scientific
+    if finnish and finnish != scientific:
+        data["finnish_name"] = finnish
+    count_line = finland_count_line(taxon.get("occurrenceCountFinland"))
+    if count_line:
+        data["count_line"] = count_line
+    place_line = join_place(municipality, dataset)
+    if place_line:
+        data["place_line"] = place_line
     url = image_url(unit)
     if url:
         data["image"] = download_image(url)
@@ -57,31 +74,37 @@ def fetch_finbif_data():
 
 
 def fetch_recent_observations():
-    first = query_observations(page=1)
-    results = first.get("results") or []
-    last_page = first.get("lastPage") or 1
-    if not results:
-        return []
-    if last_page > 1:
-        page = random.randint(1, last_page)
-        if page != 1:
-            results = query_observations(page=page).get("results") or []
-    return results
+    for occurrence_max in (50, 200):
+        first = query_observations(page=1, occurrence_max=occurrence_max)
+        results = first.get("results") or []
+        if not results:
+            continue
+        last_page = first.get("lastPage") or 1
+        if last_page > 1:
+            page = random.randint(1, last_page)
+            if page != 1:
+                results = query_observations(page=page, occurrence_max=occurrence_max).get("results") or results
+        return results
+    return []
 
 
-def query_observations(page):
+def query_observations(page, occurrence_max):
     params = {
         "countryId": "ML.206",
         "time": "2026-11-30/",
         "hasUnitImages": "true",
-        "occurrenceCountFinlandMax": 10,
+        "occurrenceCountFinlandMax": occurrence_max,
         "page": page,
         "pageSize": 100,
         "cache": "true",
         "selected": ",".join([
+            "document.collectionId",
+            "gathering.interpretations.municipalityDisplayname",
             "unit.unitId",
             "unit.linkings.taxon.scientificName",
             "unit.linkings.taxon.vernacularName",
+            "unit.linkings.taxon.nameFinnish",
+            "unit.linkings.taxon.occurrenceCountFinland",
             "unit.media.fullURL",
             "unit.media.mediaType",
         ]),
@@ -90,20 +113,42 @@ def query_observations(page):
     return common_helpers.fetch_finbif_api(url)
 
 
-def taxon_name(unit):
-    taxon = (unit.get("linkings") or {}).get("taxon") or {}
-    scientific = taxon.get("scientificName")
-    if isinstance(scientific, str) and scientific.strip():
-        return scientific.strip()
-    vernacular = taxon.get("vernacularName")
-    if isinstance(vernacular, str) and vernacular.strip():
-        return vernacular.strip()
-    if isinstance(vernacular, dict):
-        for key in ("fi", "sv", "en"):
-            value = vernacular.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
+def text_value(value):
+    if isinstance(value, str):
+        return value.strip()
     return ""
+
+
+def finnish_name(taxon):
+    name = text_value(taxon.get("nameFinnish"))
+    if name:
+        return name
+    vernacular = taxon.get("vernacularName")
+    if isinstance(vernacular, dict):
+        return text_value(vernacular.get("fi"))
+    return text_value(vernacular)
+
+
+def finland_count_line(count):
+    if isinstance(count, bool) or not isinstance(count, int):
+        return ""
+    word = "havainto" if count == 1 else "havaintoa"
+    return f"{count} {word} Suomesta"
+
+
+def dataset_name(document):
+    collection_id = text_value(document.get("collectionId")).replace("http://tun.fi/", "")
+    if not collection_id:
+        return ""
+    collection = common_helpers.fetch_finbif_api(
+        f"https://api.laji.fi/collections/{collection_id}?langFallback=true"
+    )
+    return text_value(collection.get("collectionName")) or text_value(collection.get("longName"))
+
+
+def join_place(municipality, dataset):
+    parts = [text_value(municipality), text_value(dataset)]
+    return ", ".join(part for part in parts if part)
 
 
 def image_url(unit):
@@ -138,31 +183,65 @@ def fit_cover(image, width, height):
     return resized.crop((left, top, left + width, top + height))
 
 
-def taxon_font(text):
+def fitted_font(text, max_size, path, min_size=28):
     max_width = WIDTH - 96
-    size = 92
-    while size > 40:
-        font = ImageFont.truetype(FONT_PATH, size)
+    size = max_size
+    while size > min_size:
+        font = ImageFont.truetype(path, size)
         if font.getlength(text) <= max_width:
             return font
-        size -= 4
-    return ImageFont.truetype(FONT_PATH, 40)
+        size -= 2
+    return ImageFont.truetype(path, min_size)
+
+
+def line_height(font, text):
+    bbox = font.getbbox(text)
+    return bbox[3] - bbox[1]
+
+
+def draw_line(draw, text, y, font, stroke):
+    draw.text(
+        (WIDTH / 2, y),
+        text,
+        fill=NAME_COLOR,
+        font=font,
+        anchor="mm",
+        stroke_width=stroke,
+        stroke_fill=NAME_STROKE,
+    )
 
 
 def draw_infographics(draw, data):
-    """Draw the taxon name, centered and 25% up from the bottom."""
-    name = data.get("taxon_name") or ""
-    if not name:
+    """Draw names and observation facts around 25% from the bottom."""
+    scientific = data.get("scientific_name") or ""
+    finnish = data.get("finnish_name") or ""
+    count_line = data.get("count_line") or ""
+    place_line = data.get("place_line") or ""
+    if not any((scientific, finnish, count_line, place_line)):
         return
-    draw.text(
-        (WIDTH / 2, HEIGHT * 0.75),
-        name,
-        fill=NAME_COLOR,
-        font=taxon_font(name),
-        anchor="mm",
-        stroke_width=3,
-        stroke_fill=NAME_STROKE,
-    )
+
+    center_y = HEIGHT * 0.75
+    gap = 28
+    half = 0
+    if scientific:
+        font = fitted_font(scientific, 92, FONT_PATH, min_size=40)
+        half = line_height(font, scientific) / 2
+        draw_line(draw, scientific, center_y, font, 3)
+
+    if finnish:
+        font = fitted_font(finnish, 68, FONT_PATH, min_size=36)
+        height = line_height(font, finnish)
+        draw_line(draw, finnish, center_y - half - gap - height / 2, font, 3)
+
+    below = center_y + half
+    for text, max_size in ((count_line, 46), (place_line, 40)):
+        if not text:
+            continue
+        font = fitted_font(text, max_size, DETAIL_FONT_PATH)
+        height = line_height(font, text)
+        y = below + gap + height / 2
+        draw_line(draw, text, y, font, 2)
+        below = y + height / 2
 
 
 def render(data):
