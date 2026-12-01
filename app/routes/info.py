@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template
+from flask import Blueprint, Response, render_template
 from flask_caching import Cache
 from app.decorators import robust_cached
 
@@ -10,6 +10,7 @@ import info.news
 import info.river
 import info.radar
 import info.bus
+import info.lockscreen
 
 # Create blueprint with url_prefix='/info'
 info_bp = Blueprint('info', __name__, url_prefix='/info')
@@ -59,3 +60,8 @@ def radar():
 def bus():
     html = info.bus.main()
     return render_template("info_bus.html", html=html)
+
+@info_bp.route('/lockscreen')
+@robust_cached(timeout=600)
+def lockscreen():
+    return Response(info.lockscreen.png_bytes(), mimetype="image/png")
