@@ -34,6 +34,7 @@ FONT_DIR = (
     / "ttf"
 )
 FONT_PATH = FONT_DIR / "DejaVuSans.ttf"
+CURSIVE_FONT_PATH = FONT_DIR / "DejaVuSans-Oblique.ttf"
 BLUR_RADIUS = 60
 SHADOW_ALPHA = 140
 
@@ -210,7 +211,8 @@ def caption_lines(data):
     gap = 28
     half = 0
     if scientific:
-        font = fitted_font(scientific, 92, FONT_PATH, min_size=40)
+        scientific_font = CURSIVE_FONT_PATH if " " in scientific else FONT_PATH
+        font = fitted_font(scientific, 92, scientific_font, min_size=40)
         half = line_height(font, scientific) / 2
         lines.append((scientific, center_y, font))
     if finnish:
